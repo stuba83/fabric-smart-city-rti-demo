@@ -1,0 +1,238 @@
+// =============================================================================
+// Smart City RTI Demo — Ontology Cross-Domain KQL Joins
+// Database: SmartCityDB
+// These queries form the ontology layer combining:
+//   RTI streams + Device registry + District + Demographics
+// =============================================================================
+
+// =============================================================================
+// ONTOLOGY VIEW 1: Enriched Traffic Signal (RTI + Device + District + Demographics)
+// =============================================================================
+// Use as a function or materialized view for dashboard tiles
+.create-or-alter function 
+    with (docstring = "Enriched RTI traffic events with full ontology context", folder = "Ontology")
+    fn_TrafficOntology(lookback_minutes: int = 5)
+{
+    TrafficSignals_RT
+    | where ingestion_time() > ago(totimespan(strcat(tostring(lookback_minutes), "m")))
+    | join kind=leftouter (
+        DimDevice | project device_id, district_id, location_lat, location_lon, device_type, communication_type
+    ) on device_id
+    | join kind=leftouter (
+        DimDistrict | project district_id, district_name, zone_type, area_km2
+    ) on district_id
+    | join kind=leftouter (
+        DimDemographics | where reference_year == 2024 
+        | project district_id, population, density_per_km2, socioeconomic_index, age_0_14_pct
+    ) on district_id
+    | project
+        timestamp,
+        device_id,
+        district_name,
+        zone_type,
+        area_km2,
+        signal_phase,
+        vehicle_count,
+        avg_speed_kmh,
+        pedestrian_count,
+        congestion_level,
+        cycle_efficiency_pct,
+        population,
+        density_per_km2,
+        socioeconomic_index,
+        age_0_14_pct,           // Child safety relevance for pedestrian signals
+        location_lat,
+        location_lon,
+        communication_type
+}
+
+// =============================================================================
+// ONTOLOGY VIEW 2: Enriched Camera Alert (RTI + Device + District + Demographics)
+// =============================================================================
+.create-or-alter function
+    with (docstring = "Enriched camera alerts with district context and demographics", folder = "Ontology")
+    fn_SafetyOntology(lookback_minutes: int = 30)
+{
+    CameraAlerts_RT
+    | where ingestion_time() > ago(totimespan(strcat(tostring(lookback_minutes), "m")))
+    | join kind=leftouter (
+        DimDevice | project device_id, district_id, location_lat, location_lon
+    ) on device_id
+    | join kind=leftouter (
+        DimDistrict | project district_id, district_name, zone_type
+    ) on district_id
+    | join kind=leftouter (
+        DimDemographics | where reference_year == 2024
+        | project district_id, population, density_per_km2, socioeconomic_index
+    ) on district_id
+    | project
+        timestamp,
+        camera_id,
+        district_name,
+        zone_type,
+        alert_type,
+        severity,
+        confidence_score,
+        object_count,
+        alert_acknowledged,
+        response_dispatched,
+        false_positive,
+        population,
+        density_per_km2,
+        socioeconomic_index,
+        // Normalized risk: alert rate per 10,000 residents
+        alert_per_10k_residents = round(10000.0 / population, 4),
+        location_lat,
+        location_lon
+}
+
+// =============================================================================
+// ONTOLOGY VIEW 3: Environmental Risk + Vulnerability Index
+// Combines AQI with district demographics to identify at-risk populations
+// =============================================================================
+.create-or-alter function
+    with (docstring = "Environmental risk index combining AQI and demographic vulnerability", folder = "Ontology")
+    fn_EnvironmentOntology(lookback_minutes: int = 15)
+{
+    EnvSensors_RT
+    | where ingestion_time() > ago(totimespan(strcat(tostring(lookback_minutes), "m")))
+    | summarize 
+        avg_aqi          = avg(aqi),
+        max_aqi          = max(aqi),
+        avg_pm25         = avg(pm25),
+        avg_noise_db     = avg(noise_db),
+        avg_temperature  = avg(temperature_c)
+      by district_id
+    | join kind=leftouter (
+        DimDistrict | project district_id, district_name, zone_type, area_km2
+    ) on district_id
+    | join kind=leftouter (
+        DimDemographics | where reference_year == 2024
+        | project district_id, population, density_per_km2, socioeconomic_index, age_65plus_pct, age_0_14_pct
+    ) on district_id
+    | extend
+        // Vulnerability index: elderly + children + low SEI + high density
+        vulnerability_index = round(
+            (age_65plus_pct / 100 * 0.3) +
+            (age_0_14_pct  / 100 * 0.2) +
+            ((10 - socioeconomic_index) / 10 * 0.3) +
+            (min(1.0, density_per_km2 / 20000) * 0.2),
+            3
+        ),
+        aqi_risk = case(
+            avg_aqi >= 200, "VERY_HIGH",
+            avg_aqi >= 150, "HIGH",
+            avg_aqi >= 100, "MEDIUM",
+            avg_aqi >= 50,  "LOW",
+            "MINIMAL"
+        ),
+        population_at_risk = iff(avg_aqi >= 100, population, 0)
+    | project
+        district_name, zone_type,
+        avg_aqi = round(avg_aqi, 1), max_aqi = round(max_aqi, 1),
+        avg_pm25 = round(avg_pm25, 2),
+        avg_noise_db = round(avg_noise_db, 1),
+        avg_temperature = round(avg_temperature, 1),
+        aqi_risk, vulnerability_index,
+        population, population_at_risk,
+        socioeconomic_index, age_65plus_pct, age_0_14_pct
+    | order by (avg_aqi * vulnerability_index) desc
+}
+
+// =============================================================================
+// ONTOLOGY VIEW 4: Utility Anomaly + Citizen Service Correlation
+// Detects when infrastructure failures correlate with citizen complaints
+// =============================================================================
+.create-or-alter function
+    with (docstring = "Correlates utility anomalies with citizen service requests in same district", folder = "Ontology")
+    fn_UtilityServiceCorrelation(lookback_minutes: int = 60)
+{
+    let anomalies =
+        UtilityMeters_RT
+        | where ingestion_time() > ago(totimespan(strcat(tostring(lookback_minutes), "m")))
+        | where anomaly_detected == true
+        | summarize
+            anomaly_count    = count(),
+            water_anomalies  = countif(utility_type == "WATER"),
+            energy_anomalies = countif(utility_type == "ENERGY"),
+            anomaly_types    = make_set(anomaly_type)
+          by district_id;
+    let requests =
+        ServiceRequests_RT
+        | where ingestion_time() > ago(totimespan(strcat(tostring(lookback_minutes), "m")))
+        | where service_type in ("WATER_ISSUE", "STREETLIGHT", "POTHOLE")
+        | summarize
+            request_count    = count(),
+            urgent_count     = countif(priority == "URGENT"),
+            service_types    = make_set(service_type)
+          by district_id;
+    anomalies
+    | join kind=fullouter requests on district_id
+    | join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+    | join kind=leftouter (
+        DimDemographics | where reference_year == 2024
+        | project district_id, population, socioeconomic_index
+    ) on district_id
+    | project
+        district_name, zone_type,
+        anomaly_count    = coalesce(anomaly_count, 0),
+        water_anomalies  = coalesce(water_anomalies, 0),
+        energy_anomalies = coalesce(energy_anomalies, 0),
+        request_count    = coalesce(request_count, 0),
+        urgent_count     = coalesce(urgent_count, 0),
+        correlation_flag = iff(coalesce(anomaly_count,0) > 0 and coalesce(request_count,0) > 0, "⚠️ CORRELATED", "Normal"),
+        population,
+        socioeconomic_index,
+        anomaly_types, service_types
+    | order by (coalesce(anomaly_count,0) + coalesce(request_count,0)) desc
+}
+
+// =============================================================================
+// ONTOLOGY QUERY: City-Wide Real-Time Health Score
+// Single query giving a composite health score per domain per district
+// =============================================================================
+let traffic_health =
+    TrafficSignals_RT
+    | where ingestion_time() > ago(5m)
+    | summarize
+        score = round(100 - (100.0 * countif(congestion_level in ("HIGH","CRITICAL")) / count()), 1)
+      by district_id
+    | extend domain = "Traffic";
+let utility_health =
+    UtilityMeters_RT
+    | where ingestion_time() > ago(5m)
+    | summarize
+        score = round(100 - (100.0 * countif(anomaly_detected == true) / count()), 1)
+      by district_id
+    | extend domain = "Utilities";
+let safety_health =
+    CameraAlerts_RT
+    | where ingestion_time() > ago(5m)
+    | summarize
+        score = round(100 - (100.0 * countif(severity in ("HIGH","CRITICAL")) / count()), 1)
+      by district_id
+    | extend domain = "Safety";
+let env_health =
+    EnvSensors_RT
+    | where ingestion_time() > ago(5m)
+    | summarize
+        score = round(100 - (avg(aqi) / 5), 1)
+      by district_id
+    | extend domain = "Environment";
+traffic_health
+| union utility_health
+| union safety_health
+| union env_health
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| summarize 
+    composite_health_score = round(avg(score), 1),
+    domains_healthy        = countif(score >= 80),
+    domains_at_risk        = countif(score < 60)
+  by district_name
+| extend status = case(
+    composite_health_score >= 80, "🟢 HEALTHY",
+    composite_health_score >= 60, "🟡 MODERATE",
+    composite_health_score >= 40, "🟠 AT RISK",
+    "🔴 CRITICAL"
+)
+| order by composite_health_score asc

@@ -1,0 +1,171 @@
+{
+  "@context": {
+    "sc": "https://smartcity.demo/ontology/",
+    "xsd": "http://www.w3.org/2001/XMLSchema#",
+    "rdfs": "http://www.w3.org/2000/01/rdf-schema#"
+  },
+  "@id": "sc:SmartCityOntology",
+  "@type": "sc:Ontology",
+  "version": "1.0.0",
+  "description": "Smart City urban data platform ontology — Microsoft Fabric RTI Demo",
+  "city_placeholder": "[[REPLACE WITH CLIENT CITY NAME]]",
+
+  "entities": {
+
+    "District": {
+      "@id": "sc:District",
+      "@type": "sc:GeographicEntity",
+      "description": "Administrative urban district — the primary unit of analysis",
+      "source": "DimDistrict (Lakehouse) + DimDistrict (Eventhouse replica)",
+      "key_attribute": "district_id",
+      "properties": {
+        "district_id":    {"type": "xsd:string",  "description": "Unique district identifier (e.g. D01)"},
+        "district_name":  {"type": "xsd:string",  "description": "Human-readable district name"},
+        "zone_type":      {"type": "xsd:string",  "enum": ["RESIDENTIAL","COMMERCIAL","INDUSTRIAL","MIXED","HISTORIC"]},
+        "area_km2":       {"type": "xsd:double",  "description": "District area in square kilometers"},
+        "centroid_lat":   {"type": "xsd:double"},
+        "centroid_lon":   {"type": "xsd:double"}
+      },
+      "relationships": {
+        "has_demographics": {"target": "DistrictDemographics", "cardinality": "1:N", "via": "district_id"},
+        "contains_devices": {"target": "Device",               "cardinality": "1:N", "via": "district_id"},
+        "has_traffic_facts":{"target": "FactTraffic",          "cardinality": "1:N", "via": "district_id"},
+        "has_utility_facts":{"target": "FactUtility",          "cardinality": "1:N", "via": "district_id"},
+        "has_env_facts":    {"target": "FactEnvironment",      "cardinality": "1:N", "via": "district_id"}
+      }
+    },
+
+    "DistrictDemographics": {
+      "@id": "sc:DistrictDemographics",
+      "@type": "sc:StaticDimension",
+      "description": "Population and socioeconomic data per district — updated annually",
+      "source": "DimDemographics (Lakehouse)",
+      "update_frequency": "annual",
+      "properties": {
+        "population":          {"type": "xsd:integer"},
+        "density_per_km2":     {"type": "xsd:double"},
+        "age_0_14_pct":        {"type": "xsd:double", "description": "% population aged 0-14"},
+        "age_15_64_pct":       {"type": "xsd:double", "description": "% population aged 15-64"},
+        "age_65plus_pct":      {"type": "xsd:double", "description": "% population aged 65+"},
+        "socioeconomic_index": {"type": "xsd:double", "range": "1-10", "description": "1=lowest, 10=highest"},
+        "household_count":     {"type": "xsd:integer"},
+        "internet_access_pct": {"type": "xsd:double"},
+        "literacy_rate_pct":   {"type": "xsd:double"}
+      }
+    },
+
+    "Device": {
+      "@id": "sc:Device",
+      "@type": "sc:InfrastructureEntity",
+      "description": "Physical IoT device registered in the city device registry",
+      "source": "DimDevice (Lakehouse) + DimDevice (Eventhouse replica)",
+      "key_attribute": "device_id",
+      "properties": {
+        "device_id":          {"type": "xsd:string"},
+        "device_type":        {"type": "xsd:string", "enum": ["TRAFFIC_SIGNAL","CAMERA","WATER_METER","ENERGY_METER","WASTE_BIN","ENV_SENSOR","FLEET_GPS"]},
+        "domain":             {"type": "xsd:string", "enum": ["TRAFFIC","UTILITIES","SAFETY","ENVIRONMENT"]},
+        "location_lat":       {"type": "xsd:double"},
+        "location_lon":       {"type": "xsd:double"},
+        "communication_type": {"type": "xsd:string", "enum": ["4G","5G","LORA","WIFI","FIBER"]},
+        "is_active":          {"type": "xsd:boolean"}
+      },
+      "relationships": {
+        "located_in":   {"target": "District",           "cardinality": "N:1", "via": "district_id"},
+        "emits_events": {"target": "RTIEvent",           "cardinality": "1:N", "via": "device_id"}
+      }
+    },
+
+    "RTIEvent": {
+      "@id": "sc:RTIEvent",
+      "@type": "sc:RealTimeEntity",
+      "description": "Abstract base for all real-time telemetry events in Eventhouse",
+      "storage": "Microsoft Fabric Eventhouse (KQL Database: SmartCityDB)",
+      "subtypes": {
+        "TrafficSignalEvent":  {"table": "TrafficSignals_RT",    "domain": "TRAFFIC"},
+        "FleetGPSEvent":       {"table": "FleetGPS_RT",          "domain": "TRAFFIC"},
+        "UtilityMeterEvent":   {"table": "UtilityMeters_RT",     "domain": "UTILITIES"},
+        "WasteBinEvent":       {"table": "WasteBins_RT",         "domain": "UTILITIES"},
+        "CameraAlertEvent":    {"table": "CameraAlerts_RT",      "domain": "SAFETY"},
+        "EmergencyEvent":      {"table": "EmergencyDispatch_RT", "domain": "SAFETY"},
+        "ServiceRequestEvent": {"table": "ServiceRequests_RT",   "domain": "CITIZEN_SERVICES"},
+        "EnvSensorEvent":      {"table": "EnvSensors_RT",        "domain": "ENVIRONMENT"}
+      },
+      "common_properties": {
+        "timestamp":    {"type": "xsd:dateTime"},
+        "device_id":    {"type": "xsd:string", "ref": "Device.device_id"},
+        "district_id":  {"type": "xsd:string", "ref": "District.district_id"},
+        "ingested_at":  {"type": "xsd:dateTime"}
+      }
+    },
+
+    "MunicipalSystem": {
+      "@id": "sc:MunicipalSystem",
+      "@type": "sc:ExternalDataSource",
+      "description": "External municipal systems that provide supplementary data",
+      "note": "Connect via Fabric Dataflow Gen2 or REST API connectors",
+      "systems": {
+        "PermitSystem": {
+          "description": "Building and business permit management system",
+          "suggested_integration": "Fabric Dataflow Gen2 → DimPermit (Lakehouse)",
+          "useful_for": ["citizen_services", "urban_planning"]
+        },
+        "BudgetSystem": {
+          "description": "Municipal budget allocation and expenditure tracking",
+          "suggested_integration": "CSV export → DimBudgetAllocation (Lakehouse)",
+          "useful_for": ["equity_analysis", "kpi_tracking"]
+        },
+        "MaintenanceSystem": {
+          "description": "Asset maintenance scheduling and work orders",
+          "suggested_integration": "REST API → DimMaintenanceSchedule (Lakehouse)",
+          "useful_for": ["device_registry", "proactive_maintenance"]
+        },
+        "GISSystem": {
+          "description": "Geographic Information System with road network and boundaries",
+          "suggested_integration": "Azure Maps + GeoJSON → DimDistrict.perimeter_geojson",
+          "useful_for": ["mapping", "routing", "boundary_analysis"]
+        }
+      }
+    }
+  },
+
+  "ontology_queries": {
+    "traffic_with_demographics": "ontology/kql/ontology_joins.kql#fn_TrafficOntology",
+    "safety_with_demographics":  "ontology/kql/ontology_joins.kql#fn_SafetyOntology",
+    "environment_vulnerability": "ontology/kql/ontology_joins.kql#fn_EnvironmentOntology",
+    "utility_service_correlation":"ontology/kql/ontology_joins.kql#fn_UtilityServiceCorrelation",
+    "city_health_score":         "ontology/kql/ontology_joins.kql#CityHealthScore"
+  },
+
+  "key_analytical_patterns": [
+    {
+      "name": "Equity Analysis",
+      "description": "Compare service levels and response times across districts ranked by socioeconomic_index",
+      "tables": ["FactIncident", "FactServiceRequest", "DimDemographics"],
+      "insight": "Identify if lower-income districts receive slower emergency response or have higher SLA breach rates"
+    },
+    {
+      "name": "Environmental Justice",
+      "description": "Overlay AQI data with district demographics to identify vulnerable populations",
+      "tables": ["EnvSensors_RT", "FactEnvironment", "DimDemographics"],
+      "insight": "Industrial zones with high pollution near high-density residential areas with elderly populations"
+    },
+    {
+      "name": "Infrastructure Failure Cascade",
+      "description": "Detect when utility anomalies generate citizen complaints in the same district",
+      "tables": ["UtilityMeters_RT", "ServiceRequests_RT", "DimDistrict"],
+      "insight": "Real-time correlation to dispatch maintenance before complaint volume escalates"
+    },
+    {
+      "name": "Traffic-Air Quality Causation",
+      "description": "Correlate vehicle counts and speed with PM2.5 and AQI readings per district",
+      "tables": ["TrafficSignals_RT", "EnvSensors_RT", "DimDistrict"],
+      "insight": "Identify peak hours and routes where traffic most impacts air quality"
+    },
+    {
+      "name": "Predictive Waste Collection",
+      "description": "Forecast bin fill rates using historical patterns + event calendar (holidays, markets)",
+      "tables": ["WasteBins_RT", "FactWaste", "DimDate"],
+      "insight": "Optimize collection routes to reduce fuel cost and missed pickups"
+    }
+  ]
+}

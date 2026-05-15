@@ -1,0 +1,151 @@
+// =============================================================================
+// Smart City RTI Demo — Materialized Views
+// Database: SmartCityDB
+// Run AFTER 01_create_eventhouse_tables.kql
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// TRAFFIC: 5-minute congestion summary per district
+// -----------------------------------------------------------------------------
+.create-or-alter materialized-view with (backfill=true) 
+    MV_TrafficCongestion_5min on table TrafficSignals_RT
+{
+    TrafficSignals_RT
+    | summarize 
+        avg_vehicle_count        = avg(vehicle_count),
+        avg_speed_kmh            = avg(avg_speed_kmh),
+        avg_cycle_efficiency_pct = avg(cycle_efficiency_pct),
+        total_signals            = count(),
+        critical_signals         = countif(congestion_level == "CRITICAL"),
+        high_signals             = countif(congestion_level == "HIGH")
+      by district_id, bin(timestamp, 5m)
+}
+
+// TRAFFIC: 1-hour rolling average speed by district
+.create-or-alter materialized-view with (backfill=true)
+    MV_TrafficSpeed_1h on table TrafficSignals_RT
+{
+    TrafficSignals_RT
+    | summarize 
+        avg_speed_kmh   = avg(avg_speed_kmh),
+        min_speed_kmh   = min(avg_speed_kmh),
+        total_vehicles  = sum(vehicle_count)
+      by district_id, bin(timestamp, 1h)
+}
+
+// FLEET: Active vehicle positions (latest ping per vehicle)
+.create-or-alter materialized-view with (backfill=true)
+    MV_FleetLastKnown on table FleetGPS_RT
+{
+    FleetGPS_RT
+    | summarize 
+        arg_max(timestamp, location_lat, location_lon, speed_kmh, 
+                schedule_deviation_min, passenger_count, engine_status)
+      by vehicle_id, fleet_type, district_id
+}
+
+// -----------------------------------------------------------------------------
+// UTILITIES: 15-min consumption aggregates per district
+// -----------------------------------------------------------------------------
+.create-or-alter materialized-view with (backfill=true)
+    MV_UtilityConsumption_15min on table UtilityMeters_RT
+{
+    UtilityMeters_RT
+    | summarize 
+        total_consumption  = sum(consumption_15min),
+        avg_flow_rate      = avg(flow_rate),
+        anomaly_count      = countif(anomaly_detected == true),
+        active_meters      = count()
+      by district_id, utility_type, bin(timestamp, 15m)
+}
+
+// UTILITIES: Active anomalies (leaks, surges, outages)
+.create-or-alter materialized-view with (backfill=true)
+    MV_UtilityAnomalies on table UtilityMeters_RT
+{
+    UtilityMeters_RT
+    | where anomaly_detected == true
+    | summarize 
+        arg_max(timestamp, anomaly_type, flow_rate, pressure_bar, voltage)
+      by device_id, district_id, utility_type
+}
+
+// WASTE: Bins requiring urgent collection (>85% fill)
+.create-or-alter materialized-view with (backfill=true)
+    MV_WasteBinsUrgent on table WasteBins_RT
+{
+    WasteBins_RT
+    | summarize arg_max(timestamp, fill_level_pct, weight_kg, collection_due, contamination_detected)
+      by device_id, district_id, bin_type
+    | where fill_level_pct > 85
+}
+
+// -----------------------------------------------------------------------------
+// PUBLIC SAFETY: Alert counts by type and district (last 1h)
+// -----------------------------------------------------------------------------
+.create-or-alter materialized-view with (backfill=true)
+    MV_CameraAlerts_1h on table CameraAlerts_RT
+{
+    CameraAlerts_RT
+    | summarize 
+        alert_count         = count(),
+        high_severity_count = countif(severity in ("HIGH", "CRITICAL")),
+        avg_confidence      = avg(confidence_score),
+        unacknowledged      = countif(alert_acknowledged == false)
+      by district_id, alert_type, bin(timestamp, 1h)
+}
+
+// SAFETY: Active unresolved incidents
+.create-or-alter materialized-view with (backfill=true)
+    MV_ActiveIncidents on table EmergencyDispatch_RT
+{
+    EmergencyDispatch_RT
+    | summarize arg_max(timestamp, incident_type, severity, status, units_dispatched, dispatch_time_sec)
+      by incident_id, district_id
+    | where status !in ("RESOLVED", "CLOSED")
+}
+
+// -----------------------------------------------------------------------------
+// CITIZEN SERVICES: Open request backlog by department
+// -----------------------------------------------------------------------------
+.create-or-alter materialized-view with (backfill=true)
+    MV_ServiceBacklog on table ServiceRequests_RT
+{
+    ServiceRequests_RT
+    | summarize arg_max(timestamp, status, priority, sla_hours, assigned_department)
+      by request_id, district_id, service_type
+    | where status !in ("RESOLVED", "CLOSED")
+    | summarize 
+        open_requests  = count(),
+        urgent_count   = countif(priority == "URGENT"),
+        high_count     = countif(priority == "HIGH")
+      by district_id, service_type, assigned_department
+}
+
+// -----------------------------------------------------------------------------
+// ENVIRONMENT: 10-min AQI rolling average per district
+// -----------------------------------------------------------------------------
+.create-or-alter materialized-view with (backfill=true)
+    MV_AirQuality_10min on table EnvSensors_RT
+{
+    EnvSensors_RT
+    | summarize 
+        avg_aqi         = avg(aqi),
+        max_aqi         = max(aqi),
+        avg_pm25        = avg(pm25),
+        avg_pm10        = avg(pm10),
+        avg_temperature = avg(temperature_c),
+        avg_humidity    = avg(humidity_pct),
+        avg_noise_db    = avg(noise_db),
+        sensor_count    = count()
+      by district_id, aqi_category, bin(timestamp, 10m)
+}
+
+// ENVIRONMENT: Current worst AQI per district (latest reading)
+.create-or-alter materialized-view with (backfill=true)
+    MV_AQI_Current on table EnvSensors_RT
+{
+    EnvSensors_RT
+    | summarize arg_max(timestamp, aqi, aqi_category, pm25, pm10, temperature_c, noise_db)
+      by district_id, device_id
+}

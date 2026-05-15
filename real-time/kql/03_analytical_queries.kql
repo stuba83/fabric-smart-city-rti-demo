@@ -1,0 +1,275 @@
+// =============================================================================
+// Smart City RTI Demo — Analytical Queries & Dashboard Queries
+// Database: SmartCityDB
+// Save these as KQL Queryset in Fabric for reuse
+// =============================================================================
+
+// =============================================================================
+// SECTION 1 — CITY OVERVIEW (Executive Dashboard)
+// =============================================================================
+
+// City health scorecard — one row per domain showing current status
+let traffic_score = 
+    MV_TrafficCongestion_5min
+    | where timestamp > ago(5m)
+    | summarize congestion_pct = round(100.0 * sum(critical_signals + high_signals) / sum(total_signals), 1);
+let utility_score = 
+    MV_UtilityAnomalies
+    | summarize anomaly_count = count();
+let safety_score =
+    MV_ActiveIncidents
+    | summarize active_incidents = count();
+let service_score =
+    MV_ServiceBacklog
+    | summarize open_requests = sum(open_requests), urgent = sum(urgent_count);
+let env_score =
+    MV_AQI_Current
+    | summarize avg_aqi = round(avg(aqi), 1), unhealthy_zones = countif(aqi_category !in ("GOOD", "MODERATE"));
+traffic_score
+| extend domain = "Traffic", value = tostring(congestion_pct), unit = "% congested signals"
+| union (utility_score | extend domain = "Utilities", value = tostring(anomaly_count), unit = "active anomalies")
+| union (safety_score | extend domain = "Public Safety", value = tostring(active_incidents), unit = "active incidents")
+| union (service_score | extend domain = "Citizen Services", value = tostring(open_requests), unit = "open requests")
+| union (env_score | extend domain = "Environment", value = tostring(avg_aqi), unit = "avg AQI")
+| project domain, value, unit
+
+// =============================================================================
+// SECTION 2 — TRAFFIC & MOBILITY
+// =============================================================================
+
+// Real-time congestion map — current status per district
+TrafficSignals_RT
+| where ingestion_time() > ago(2m)
+| summarize 
+    avg_speed          = round(avg(avg_speed_kmh), 1),
+    avg_vehicles       = round(avg(vehicle_count), 0),
+    critical_count     = countif(congestion_level == "CRITICAL"),
+    total_signals      = count(),
+    avg_efficiency_pct = round(avg(cycle_efficiency_pct), 1)
+  by district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+| extend congestion_score = round(100.0 * critical_count / total_signals, 1)
+| project district_name, zone_type, avg_speed, avg_vehicles, congestion_score, avg_efficiency_pct
+| order by congestion_score desc
+
+// Fleet on-time performance — last 30 minutes (buses only)
+FleetGPS_RT
+| where ingestion_time() > ago(30m) and fleet_type == "BUS"
+| summarize 
+    avg_deviation_min = round(avg(schedule_deviation_min), 1),
+    on_time_count     = countif(abs(schedule_deviation_min) <= 3),
+    total_trips       = dcount(vehicle_id)
+  by route_id
+| extend on_time_pct = round(100.0 * on_time_count / total_trips, 1)
+| order by on_time_pct asc
+
+// Traffic speed time series — last 2 hours by district
+MV_TrafficSpeed_1h
+| where timestamp > ago(2h)
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| project timestamp, district_name, avg_speed_kmh, total_vehicles
+| order by timestamp asc
+
+// =============================================================================
+// SECTION 3 — UTILITIES
+// =============================================================================
+
+// Water consumption vs. expected baseline per district (last hour)
+MV_UtilityConsumption_15min
+| where timestamp > ago(1h) and utility_type == "WATER"
+| summarize total_m3 = sum(total_consumption), anomalies = sum(anomaly_count) by district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+| project district_name, zone_type, total_m3 = round(total_m3, 2), anomalies
+| order by anomalies desc
+
+// Energy consumption 24h trend
+MV_UtilityConsumption_15min
+| where timestamp > ago(24h) and utility_type == "ENERGY"
+| summarize total_kwh = sum(total_consumption) by bin(timestamp, 1h)
+| order by timestamp asc
+
+// Active leak / anomaly alerts
+UtilityMeters_RT
+| where ingestion_time() > ago(5m) and anomaly_detected == true
+| join kind=leftouter (DimDevice | project device_id, district_id, location_lat, location_lon) on device_id
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| project timestamp, district_name, utility_type, anomaly_type, flow_rate, pressure_bar, location_lat, location_lon
+| order by timestamp desc
+
+// Waste bins needing collection today
+WasteBins_RT
+| summarize arg_max(timestamp, fill_level_pct, bin_type, contamination_detected) by device_id, district_id
+| where fill_level_pct > 75
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| summarize 
+    bins_75_to_85  = countif(fill_level_pct between (75 .. 85)),
+    bins_above_85  = countif(fill_level_pct > 85),
+    contaminated   = countif(contamination_detected == true)
+  by district_name
+| order by bins_above_85 desc
+
+// =============================================================================
+// SECTION 4 — PUBLIC SAFETY
+// =============================================================================
+
+// Camera alerts last 30 minutes — heatmap data
+CameraAlerts_RT
+| where ingestion_time() > ago(30m)
+| summarize 
+    alert_count    = count(),
+    high_severity  = countif(severity in ("HIGH", "CRITICAL")),
+    avg_confidence = round(avg(confidence_score), 2),
+    unacknowledged = countif(alert_acknowledged == false)
+  by district_id, alert_type
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| project district_name, alert_type, alert_count, high_severity, avg_confidence, unacknowledged
+| order by high_severity desc
+
+// Alert type distribution — last 24h
+CameraAlerts_RT
+| where ingestion_time() > ago(24h)
+| summarize count() by alert_type
+| order by count_ desc
+
+// Emergency response time — last 7 days
+EmergencyDispatch_RT
+| where ingestion_time() > ago(7d)
+| summarize 
+    avg_dispatch_sec = round(avg(dispatch_time_sec), 0),
+    p95_dispatch_sec = round(percentile(dispatch_time_sec, 95), 0),
+    total_incidents  = count()
+  by incident_type
+| extend avg_dispatch_min = round(avg_dispatch_sec / 60.0, 1)
+| order by avg_dispatch_sec desc
+
+// False positive rate by camera (model quality tracking)
+CameraAlerts_RT
+| where ingestion_time() > ago(24h)
+| summarize 
+    total_alerts    = count(),
+    false_positives = countif(false_positive == true)
+  by camera_id, district_id
+| extend false_positive_rate = round(100.0 * false_positives / total_alerts, 1)
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| where false_positive_rate > 20
+| order by false_positive_rate desc
+
+// =============================================================================
+// SECTION 5 — CITIZEN SERVICES
+// =============================================================================
+
+// Service request volume by type — last 24h
+ServiceRequests_RT
+| where ingestion_time() > ago(24h)
+| summarize request_count = count() by service_type, channel
+| order by request_count desc
+
+// SLA compliance — requests resolved vs. pending
+ServiceRequests_RT
+| where ingestion_time() > ago(7d)
+| extend sla_deadline = timestamp + totimespan(strcat(tostring(sla_hours), "h"))
+| extend sla_breached = iff(now() > sla_deadline and status !in ("RESOLVED", "CLOSED"), true, false)
+| summarize 
+    total          = count(),
+    resolved       = countif(status in ("RESOLVED", "CLOSED")),
+    sla_breached   = countif(sla_breached == true)
+  by service_type
+| extend resolution_rate_pct = round(100.0 * resolved / total, 1)
+| order by sla_breached desc
+
+// Digital channel adoption trend — last 30 days
+ServiceRequests_RT
+| where ingestion_time() > ago(30d)
+| summarize count() by channel, bin(timestamp, 1d)
+| order by timestamp asc
+
+// =============================================================================
+// SECTION 6 — ENVIRONMENT
+// =============================================================================
+
+// Current AQI by district with risk categorization
+MV_AQI_Current
+| summarize avg_aqi = round(avg(aqi), 1), max_aqi = round(max(aqi), 1) by district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+| join kind=leftouter (DimDemographics | where reference_year == 2024 | project district_id, population, socioeconomic_index) on district_id
+| extend 
+    risk_level = case(
+        avg_aqi >= 200, "VERY_UNHEALTHY",
+        avg_aqi >= 150, "UNHEALTHY",
+        avg_aqi >= 100, "UNHEALTHY_SENSITIVE",
+        avg_aqi >= 50,  "MODERATE",
+        "GOOD"
+    ),
+    population_at_risk = iff(avg_aqi >= 100, population, 0)
+| project district_name, zone_type, avg_aqi, max_aqi, risk_level, population_at_risk, socioeconomic_index
+| order by avg_aqi desc
+
+// AQI time series — last 6 hours (all districts)
+MV_AirQuality_10min
+| where timestamp > ago(6h)
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| summarize avg_aqi = round(avg(avg_aqi), 1) by district_name, bin(timestamp, 10m)
+| order by timestamp asc
+
+// Noise pollution — districts exceeding 70dB at night (10PM-6AM)
+EnvSensors_RT
+| where ingestion_time() > ago(8h)
+| where hourofday(timestamp) >= 22 or hourofday(timestamp) < 6
+| where noise_db > 70
+| summarize 
+    violations     = count(),
+    max_noise_db   = round(max(noise_db), 1),
+    avg_noise_db   = round(avg(noise_db), 1)
+  by district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| project district_name, violations, max_noise_db, avg_noise_db
+| order by violations desc
+
+// =============================================================================
+// SECTION 7 — ONTOLOGY: CROSS-DOMAIN QUERIES
+// =============================================================================
+
+// Cross-domain: Traffic congestion vs. Air quality correlation
+let traffic_now =
+    TrafficSignals_RT
+    | where ingestion_time() > ago(10m)
+    | summarize avg_vehicles = avg(vehicle_count), avg_speed = avg(avg_speed_kmh) by district_id;
+let env_now =
+    EnvSensors_RT
+    | where ingestion_time() > ago(10m)
+    | summarize avg_aqi = round(avg(aqi), 1), avg_pm25 = round(avg(pm25), 1) by district_id;
+traffic_now
+| join kind=inner env_now on district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+| join kind=leftouter (DimDemographics | where reference_year == 2024 | project district_id, population, density_per_km2) on district_id
+| project district_name, zone_type, avg_vehicles = round(avg_vehicles,0), avg_speed = round(avg_speed,1), avg_aqi, avg_pm25, population, density_per_km2
+| order by avg_aqi desc
+
+// Cross-domain: Safety incidents + Demographics (equity analysis)
+EmergencyDispatch_RT
+| where ingestion_time() > ago(24h)
+| summarize 
+    total_incidents     = count(),
+    avg_response_sec    = round(avg(dispatch_time_sec), 0)
+  by district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name, zone_type) on district_id
+| join kind=leftouter (DimDemographics | where reference_year == 2024 | project district_id, population, socioeconomic_index, density_per_km2) on district_id
+| extend incidents_per_1000 = round(1000.0 * total_incidents / population, 2)
+| project district_name, zone_type, total_incidents, incidents_per_1000, avg_response_sec, socioeconomic_index
+| order by socioeconomic_index asc   // lowest income districts first
+
+// Cross-domain: Utility anomalies + Service request correlation
+let anomaly_districts =
+    UtilityMeters_RT
+    | where ingestion_time() > ago(1h) and anomaly_detected == true
+    | summarize anomaly_count = count() by district_id;
+let service_requests =
+    ServiceRequests_RT
+    | where ingestion_time() > ago(1h) and service_type in ("WATER_ISSUE", "POTHOLE", "STREETLIGHT")
+    | summarize request_count = count() by district_id;
+anomaly_districts
+| join kind=fullouter service_requests on district_id
+| join kind=leftouter (DimDistrict | project district_id, district_name) on district_id
+| project district_name, anomaly_count = coalesce(anomaly_count, 0), request_count = coalesce(request_count, 0)
+| extend correlation_flag = iff(anomaly_count > 0 and request_count > 0, "⚠️ Correlated", "Normal")
+| order by anomaly_count desc

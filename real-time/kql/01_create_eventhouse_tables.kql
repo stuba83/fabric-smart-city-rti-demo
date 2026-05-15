@@ -1,0 +1,243 @@
+// =============================================================================
+// Smart City RTI Demo — Eventhouse Table Definitions
+// Database: SmartCityDB
+// Run this script in the KQL Database query pane
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// DOMAIN 1: TRAFFIC & MOBILITY
+// -----------------------------------------------------------------------------
+
+// Real-time traffic signal telemetry
+.create-or-alter table TrafficSignals_RT (
+    timestamp: datetime,
+    device_id: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    signal_phase: string,           // RED, YELLOW, GREEN
+    phase_duration_sec: int,
+    vehicle_count: int,
+    avg_speed_kmh: real,
+    pedestrian_count: int,
+    congestion_level: string,       // LOW, MEDIUM, HIGH, CRITICAL
+    cycle_efficiency_pct: real,
+    ingested_at: datetime
+)
+
+.alter table TrafficSignals_RT policy ingestiontime true
+
+// Fleet GPS telemetry (buses, municipal vehicles)
+.create-or-alter table FleetGPS_RT (
+    timestamp: datetime,
+    vehicle_id: string,
+    fleet_type: string,             // BUS, AMBULANCE, GARBAGE, POLICE, MUNICIPAL
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    speed_kmh: real,
+    heading_degrees: real,
+    route_id: string,
+    schedule_deviation_min: real,   // negative = early, positive = late
+    passenger_count: int,           // buses only
+    fuel_level_pct: real,
+    engine_status: string,          // NORMAL, WARNING, CRITICAL
+    ingested_at: datetime
+)
+
+.alter table FleetGPS_RT policy ingestiontime true
+
+// -----------------------------------------------------------------------------
+// DOMAIN 2: UTILITIES (Water, Energy, Waste)
+// -----------------------------------------------------------------------------
+
+// Smart meter telemetry (water + energy)
+.create-or-alter table UtilityMeters_RT (
+    timestamp: datetime,
+    device_id: string,
+    district_id: string,
+    utility_type: string,           // WATER, ENERGY
+    location_lat: real,
+    location_lon: real,
+    current_reading: real,
+    unit: string,                   // m3 (water), kWh (energy)
+    flow_rate: real,
+    pressure_bar: real,             // water only
+    voltage: real,                  // energy only
+    anomaly_detected: bool,
+    anomaly_type: string,           // LEAK, SURGE, OUTAGE, NONE
+    consumption_15min: real,
+    ingested_at: datetime
+)
+
+.alter table UtilityMeters_RT policy ingestiontime true
+
+// Waste bin fill sensors
+.create-or-alter table WasteBins_RT (
+    timestamp: datetime,
+    device_id: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    bin_type: string,               // GENERAL, RECYCLING, ORGANIC
+    fill_level_pct: real,
+    weight_kg: real,
+    last_collected_at: datetime,
+    collection_due: bool,
+    contamination_detected: bool,
+    ingested_at: datetime
+)
+
+.alter table WasteBins_RT policy ingestiontime true
+
+// -----------------------------------------------------------------------------
+// DOMAIN 3: PUBLIC SAFETY
+// -----------------------------------------------------------------------------
+
+// Camera alert events
+.create-or-alter table CameraAlerts_RT (
+    timestamp: datetime,
+    device_id: string,
+    camera_id: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    alert_type: string,             // CROWD_DENSITY, ABANDONED_OBJECT, INTRUSION, TRAFFIC_VIOLATION, FIRE_SMOKE, FIGHT
+    severity: string,               // LOW, MEDIUM, HIGH, CRITICAL
+    confidence_score: real,         // 0.0 - 1.0 (AI model confidence)
+    object_count: int,
+    alert_acknowledged: bool,
+    response_unit_id: string,
+    response_dispatched: bool,
+    false_positive: bool,
+    ingested_at: datetime
+)
+
+.alter table CameraAlerts_RT policy ingestiontime true
+
+// Emergency dispatch events
+.create-or-alter table EmergencyDispatch_RT (
+    timestamp: datetime,
+    incident_id: string,
+    incident_type: string,          // FIRE, MEDICAL, CRIME, ACCIDENT, NATURAL_DISASTER
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    severity: string,
+    units_dispatched: int,
+    dispatch_time_sec: int,
+    status: string,                 // RECEIVED, DISPATCHED, ON_SCENE, RESOLVED
+    source: string,                 // CAMERA_ALERT, CITIZEN_CALL, SENSOR, MANUAL
+    ingested_at: datetime
+)
+
+.alter table EmergencyDispatch_RT policy ingestiontime true
+
+// Panic button / duress alerts
+.create-or-alter table SecurityAlerts_RT (
+    timestamp: datetime,
+    alert_id: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    alert_source: string,           // PANIC_BUTTON, MOBILE_APP, SENSOR
+    alert_type: string,
+    acknowledged: bool,
+    response_time_sec: int,
+    ingested_at: datetime
+)
+
+.alter table SecurityAlerts_RT policy ingestiontime true
+
+// -----------------------------------------------------------------------------
+// DOMAIN 4: CITIZEN SERVICES
+// -----------------------------------------------------------------------------
+
+// Digital service requests (real-time portal submissions)
+.create-or-alter table ServiceRequests_RT (
+    timestamp: datetime,
+    request_id: string,
+    district_id: string,
+    service_type: string,           // POTHOLE, STREETLIGHT, NOISE, GARBAGE, PERMIT, WATER_ISSUE, OTHER
+    channel: string,                // MOBILE_APP, WEB_PORTAL, KIOSK, CALL_CENTER
+    priority: string,               // LOW, NORMAL, HIGH, URGENT
+    status: string,                 // SUBMITTED, ASSIGNED, IN_PROGRESS, RESOLVED, CLOSED
+    assigned_department: string,
+    sla_hours: int,
+    location_lat: real,
+    location_lon: real,
+    citizen_satisfaction: int,      // 1-5, null if not yet rated
+    ingested_at: datetime
+)
+
+.alter table ServiceRequests_RT policy ingestiontime true
+
+// -----------------------------------------------------------------------------
+// DOMAIN 5: ENVIRONMENT
+// -----------------------------------------------------------------------------
+
+// Air quality sensors
+.create-or-alter table EnvSensors_RT (
+    timestamp: datetime,
+    device_id: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    aqi: real,                      // Air Quality Index (0-500)
+    aqi_category: string,           // GOOD, MODERATE, UNHEALTHY_SENSITIVE, UNHEALTHY, VERY_UNHEALTHY, HAZARDOUS
+    pm25: real,                     // µg/m³
+    pm10: real,                     // µg/m³
+    co2_ppm: real,
+    no2_ppb: real,
+    o3_ppb: real,
+    temperature_c: real,
+    humidity_pct: real,
+    noise_db: real,
+    wind_speed_ms: real,
+    ingested_at: datetime
+)
+
+.alter table EnvSensors_RT policy ingestiontime true
+
+// =============================================================================
+// DIMENSION TABLES IN EVENTHOUSE
+// (Static reference data replicated from Lakehouse for fast KQL joins)
+// =============================================================================
+
+.create-or-alter table DimDevice (
+    device_id: string,
+    device_name: string,
+    device_type: string,
+    domain: string,
+    district_id: string,
+    location_lat: real,
+    location_lon: real,
+    install_date: datetime,
+    manufacturer: string,
+    model: string,
+    is_active: bool,
+    last_maintenance: datetime
+)
+
+.create-or-alter table DimDistrict (
+    district_id: string,
+    district_name: string,
+    zone_type: string,              // RESIDENTIAL, COMMERCIAL, INDUSTRIAL, MIXED, HISTORIC
+    area_km2: real,
+    city_name: string,
+    region: string,
+    country: string
+)
+
+.create-or-alter table DimDemographics (
+    district_id: string,
+    reference_year: int,
+    population: int,
+    density_per_km2: real,
+    age_0_14_pct: real,
+    age_15_64_pct: real,
+    age_65plus_pct: real,
+    socioeconomic_index: real,      // 1 (lowest) to 10 (highest)
+    household_count: int,
+    avg_household_size: real
+)
